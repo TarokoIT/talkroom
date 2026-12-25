@@ -18,6 +18,43 @@ const catalog=new Map();let catalogBusy=false;
 let historyRevision=null;
 const responses=setupMessageResponses(client,()=>state);
 const meters=new Map();
+let voiceEnabled=false,voiceReady=false,runtimeReady=false,syncSeconds=10,peerLibrary=null;
+const voiceOnly=code=>code==='BROADCAST'||code==='VOICE_TEST';
+function updateRuntimeUi(){
+ document.body.classList.toggle('voice-off',state?!voiceReady:!voiceEnabled);
+ if($('voice-notice-lobby'))$('voice-notice-lobby').hidden=voiceEnabled;
+ if($('voice-notice-room')){$('voice-notice-room').hidden=voiceReady;$('voice-notice-room').textContent=voiceEnabled?'語音已開放；重新進入房間即可使用。':'語音功能已停用，目前僅提供文字訊息。';}
+ $('join-button').disabled=joining||!runtimeReady||(!voiceEnabled&&voiceOnly(selected));
+ for(const b of $('rooms').children)b.disabled=!voiceEnabled&&voiceOnly(b.dataset.room);
+ if($('candidate-link'))$('candidate-link').hidden=!voiceEnabled;
+}
+function scheduleSync(){clearInterval(timer);timer=state?setInterval(()=>sync().catch(report),syncSeconds*1000):null;}
+function disableVoice(){
+ voiceReady=false;mic=false;speaker=false;clearInterval(turnTimer);turnTimer=null;turnResumeMic=null;generation++;
+ for(const entry of [...allCalls])closeEntry(outgoing,entry.id,entry,'voice-disabled');
+ stream?.getTracks().forEach(t=>t.stop());stream=null;peer?.destroy();peer=null;
+ for(const id of meters.keys())removeMeter(id);mediaElements.clear();$('audio-container').replaceChildren();
+ if(audioContext){audioContext.close().catch(()=>{});audioContext=null;}
+ $('resume-audio').hidden=true;updateControls();
+}
+function applyRuntime(r){
+ if(!r||typeof r.voice_enabled!=='boolean')return;
+ const previous=syncSeconds;runtimeReady=true;voiceEnabled=r.voice_enabled;
+ syncSeconds=Math.max(2,Math.min(30,Number(r.sync_seconds)||10));
+ if(!voiceEnabled&&voiceReady)disableVoice();
+ if(timer&&previous!==syncSeconds)scheduleSync();
+ updateRuntimeUi();
+}
+async function ensurePeerLibrary(){
+ if(!voiceReady)throw new Error('語音已停用');
+ if(!window.Peer){
+  peerLibrary??=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js';s.onload=resolve;s.onerror=()=>{peerLibrary=null;reject(new Error('語音程式載入失敗'));};document.head.append(s);});
+  await peerLibrary;
+ }
+ if(!voiceReady)throw new Error('語音已停用');
+ import('./diagnostic-entry.js?v=2.4.0').catch(()=>{});
+}
+
 function removeMeter(id){const meter=meters.get(id);if(meter){meter.source.disconnect();meter.analyser.disconnect();meters.delete(id);}}
 function watchAudio(id,media){
  removeMeter(id);if(!audioContext)return;
@@ -26,6 +63,7 @@ function watchAudio(id,media){
  meters.set(id,{source,analyser,samples:new Float32Array(512),activeUntil:0});
 }
 setInterval(()=>{
+ if(!voiceReady)return;
  const now=performance.now();
  for(const [id,meter] of meters){
   meter.analyser.getFloatTimeDomainData(meter.samples);
@@ -50,7 +88,7 @@ function choose(code){
  $('broadcast-role').hidden=code!=='BROADCAST';
  $('join-button').textContent='進入'+room.title+' →';
  $('password').value='';$('login-status').textContent='';
- updateRole();
+ updateRole();updateRuntimeUi();
 }
 function updateRole(){
  const control=selected==='BROADCAST'&&$('role').value==='controller';
@@ -71,9 +109,10 @@ $('role').addEventListener('change',()=>{$('password').value='';updateRole();});
 async function refreshCatalog(){
  if(state||document.hidden||catalogBusy)return;catalogBusy=true;
  try{
-  const {data,error}=await client.rpc('talkroom_catalog');if(error)throw error;
+  const {data,error}=await client.rpc('talkroom_runtime_catalog');if(error)throw error;
   if(state)return;
-  for(const room of data){
+  applyRuntime(data.runtime);
+  for(const room of data.rooms){
    catalog.set(room.code,room);
    const button=[...$('rooms').children].find(b=>b.dataset.room===room.code);if(!button)continue;
    button.querySelector('strong').textContent=room.title;button.setAttribute('aria-label',channelLabel(room.code)+' '+room.title);
@@ -85,11 +124,11 @@ async function refreshCatalog(){
     :room.online+' / '+room.capacity+' 人'+(full?' · 已滿':'');
   }
   if(!joining){const selectedRoom=catalog.get(selected);if(selectedRoom){$('selected-title').textContent=selectedRoom.title;$('join-button').textContent='進入'+selectedRoom.title+' →';}}
-  $('catalog-status').textContent='人數約每 10 秒更新；意外斷線最多約 1 分鐘後移除。';
+  $('catalog-status').textContent='人數約每 30 秒更新；意外斷線最多約 1 分鐘後移除。';
  }catch{$('catalog-status').textContent='目前無法更新人數；顯示可能已過期，加入時會由伺服器確認名額。';}
  finally{catalogBusy=false;}
 }
-refreshCatalog();setInterval(refreshCatalog,10000);
+refreshCatalog();setInterval(refreshCatalog,30000);
 
 async function rpc(action,payload={},session=state?.session_id){
  const {data,error}=await client.rpc('talkroom_api',{p_action:action,p_session:session||null,p_payload:payload});
@@ -97,7 +136,8 @@ async function rpc(action,payload={},session=state?.session_id){
  if(!data?.ok)throw new Error(data?.error||'伺服器未回應，請稍後重試');
  return data;
 }
-function createPeer(peerId,iceServers){
+async function createPeer(peerId,iceServers){
+ await ensurePeerLibrary();
  return new Promise((resolve,reject)=>{
   const instance=new window.Peer(peerId,{config:{iceServers,iceTransportPolicy:'relay'}});
   peer=instance;
@@ -110,7 +150,7 @@ function createPeer(peerId,iceServers){
    else report('語音連線問題：'+e.type+'。若持續無聲，請退出後重新進入。');
   });
   instance.on('disconnected',()=>{
-   if(state&&peer===instance){status('語音服務重新連線中…');try{instance.reconnect();}catch(e){report(e);}}
+   if(voiceReady&&state&&peer===instance){status('語音服務重新連線中…');try{instance.reconnect();}catch(e){report(e);}}
   });
  });
 }
@@ -125,27 +165,27 @@ async function requestWakeLock(){
  try{if('wakeLock' in navigator&&!document.hidden)wakeLock=await navigator.wakeLock.request('screen');}catch{}
 }
 $('login-form').addEventListener('submit',async event=>{
- event.preventDefault();if(joining)return;joining=true;
+ event.preventDefault();if(joining||!runtimeReady||(!voiceEnabled&&voiceOnly(selected)))return;joining=true;
  $('join-button').disabled=true;$('login-status').textContent='正在驗證裝置與房間…';
  const room=selected,role=roleFor(room,$('role').value),username=$('nickname').value.trim(),password=$('password').value;
  try{
-  await unlockAudio();
-  // Restore the original duplex setup: prepare a muted microphone before joining.
-  // Broadcast listeners remain receive-only and never request microphone access.
-  if(role==='member'){
-   stream=await candidateMedia();
-   stream.getAudioTracks().forEach(track=>track.enabled=false);
-  }
   const {data:authData,error:authError}=await client.auth.getSession();if(authError)throw authError;
   if(!authData.session){const {error}=await client.auth.signInAnonymously();if(error)throw error;}
   const peerId='talkroom-'+crypto.randomUUID();
   const joined=await rpc('join',{room,role,username,password,peer_id:peerId},null);
   state={...joined,username,peer_id:peerId};generation++;mic=false;speaker=true;peers=[];messagesKey='';historyRevision=null;
-  const turn=await fetchTurn();
-  await createPeer(peerId,turn.iceServers);turnKey=turn.slot+':'+turn.revision;
-  turnTimer=setInterval(checkTurn,60000);
-  const auditSession=state.session_id;deviceInfo('2.4.0').then(info=>client.rpc('talkroom_device_context',{p_session:auditSession,p_client:info})).catch(()=>{});
-  diag('turn-mode',{policy:'relay',slot:turn.slot,serverCount:turn.iceServers.length});
+  applyRuntime(joined.runtime);
+  voiceReady=voiceEnabled;mic=false;speaker=voiceReady;
+  if(voiceReady){
+   await unlockAudio();
+   if(role==='member'){stream=await candidateMedia();stream.getAudioTracks().forEach(track=>track.enabled=false);}
+   const turn=await fetchTurn();
+   await createPeer(peerId,turn.iceServers);turnKey=turn.slot+':'+turn.revision;
+   turnTimer=setInterval(checkTurn,60000);diag('turn-mode',{policy:'relay',slot:turn.slot,serverCount:turn.iceServers.length});
+  }
+  updateRuntimeUi();
+  const auditSession=state.session_id;deviceInfo('2.5.1').then(info=>client.rpc('talkroom_device_context',{p_session:auditSession,p_client:info})).catch(()=>{});
+
   $('password').value='';$('login-status').textContent='';$('login-screen').hidden=true;$('room-screen').hidden=false;document.body.classList.remove('login-view');
   if(stream)watchAudio(state.session_id,stream);
   $('room-title').textContent=joined.title;$('room-code').textContent=channelLabel(joined.room);
@@ -153,15 +193,16 @@ $('login-form').addEventListener('submit',async event=>{
   $('mic-button').hidden=!canTransmit(joined.role);$('message-form').hidden=joined.role==='listener';
   $('text-tools').hidden=joined.role==='listener';
   $('room-error').textContent='';$('resume-audio').hidden=true;updateControls();
-  await sync();timer=setInterval(()=>sync().catch(report),2000);requestWakeLock();
+  await sync();scheduleSync();if(voiceReady)requestWakeLock();
  }catch(e){
   if(state)await leave(false);
   peer?.destroy();peer=null;
   stream?.getTracks().forEach(track=>track.stop());stream=null;
   $('login-status').textContent=errorText(e);
- }finally{joining=false;$('join-button').disabled=false;}
+ }finally{joining=false;updateRuntimeUi();}
 });
 function updateControls(){
+ if(!voiceReady){$('voice-status').textContent='語音功能已停用';return;}
  $('mic-button').setAttribute('aria-pressed',String(mic));
  $('mic-button').textContent=mic?'🎙 停止發話':'🎤 開啟麥克風';
  $('speaker-button').setAttribute('aria-pressed',String(speaker));
@@ -170,7 +211,7 @@ function updateControls(){
  updateVoiceStatus();
 }
 function updateVoiceStatus(){
- if(!state)return;
+ if(!state||!voiceReady)return;
  const connected=[...outgoing.values()].filter(e=>isVoiceConnected(e.call.peerConnection));
  const sending=state.room==='BROADCAST'?[...outgoing.values()].filter(e=>e.direction==='out'&&isVoiceConnected(e.call.peerConnection)).length:connected.length;
  const receiving=state.room==='BROADCAST'?[...incoming.values()].filter(e=>e.direction==='in'&&isVoiceConnected(e.call.peerConnection)).length:connected.length;
@@ -188,10 +229,10 @@ function render(data){
  const list=$('user-list');const oldTags=new Map([...list.children].map(t=>[t.dataset.session,t]));
  for(const p of peers){
   const tag=oldTags.get(p.id)||document.createElement('button');oldTags.delete(p.id);tag.type='button';tag.className='user-tag '+(p.speaker?'listening':'not-listening');tag.dataset.session=p.id;
-  tag.title=(p.speaker?'收聽開啟':'收聽關閉')+'；黃色底表示偵測到聲音';
+  tag.title=!voiceReady?'文字通訊':(p.speaker?'收聽開啟':'收聽關閉')+'；黃色底表示偵測到聲音';
   tag.setAttribute('aria-label',p.username+'，'+(p.speaker?'收聽開啟':'收聽關閉'));
   const name=document.createElement('span');name.textContent=p.username+(p.id===state.session_id?'（我）':'');
-  tag.replaceChildren(name);if(tag.parentNode!==list)list.append(tag);tag.disabled=p.id===state.session_id;tag.title+=(tag.disabled?'':'；雙擊發出提示音');
+  tag.replaceChildren(name);if(tag.parentNode!==list)list.append(tag);tag.disabled=p.id===state.session_id;tag.title+=(tag.disabled?'':'；雙擊發出提醒');
  }
  for(const tag of oldTags.values())tag.remove();
  $('member-count').textContent=state.room==='BROADCAST'?peers.filter(p=>p.role==='listener').length+' / 15 台工作站':peers.length+' / 15 人';
@@ -222,10 +263,10 @@ function sync(){
  const current=state,epoch=generation,snapshotStartedAt=performance.now();
  syncTask=(async()=>{
   try{
-   const data=await rpc('sync',{mic,speaker,latest_message_id:messagesKey.split(',').at(-1)||null,history_revision:historyRevision});
+   const data=await rpc('sync',{mic:voiceReady&&mic,speaker:voiceReady&&speaker,include_attention:true,latest_message_id:messagesKey.split(',').at(-1)||null,history_revision:historyRevision});
    if(state!==current||epoch!==generation)return;
-   lastSync=Date.now();render(data);historyRevision=data.history_revision??null;
-   pollAttention();
+   applyRuntime(data.runtime);lastSync=Date.now();render(data);historyRevision=data.history_revision??null;
+   showAttention(data.attention);
    for(const entry of allCalls)if(!peers.some(p=>p.id===entry.id&&p.peer_id===entry.call.peer)){diag('roster-removes-call');closeEntry(outgoing,entry.id,entry,'member-left');}
    updateRemoteMute();
    status(peer?.disconnected?'資料已連線 · 語音重新連線中':'● 房間已連線 · '+current.username);
@@ -278,6 +319,7 @@ function startCall(dest,epoch){
  }catch(e){if(epoch===generation&&state)report(e);}
 }
 function acceptCall(call){
+ if(!voiceReady){call.close();return;}
  const epoch=generation;
  const sender=authorizedVoicePeer(peers,state,call.peer,Date.now()-lastSync);
  if(!sender){diag('reject-call',{reason:'not in recent authorized room roster'});call.close();return;}
@@ -306,7 +348,7 @@ function stopSending(){
  updateControls();
 }
 $('mic-button').addEventListener('click',async()=>{
- if(!state||!canTransmit(state.role)||micBusy)return;
+ if(!voiceReady||!state||!canTransmit(state.role)||micBusy)return;
  turnResumeMic=null;micBusy=true;$('mic-button').disabled=true;const epoch=generation;
  try{
   if(mic)stopSending();
@@ -324,10 +366,12 @@ $('mic-button').addEventListener('click',async()=>{
  finally{micBusy=false;$('mic-button').disabled=false;}
 });
 $('speaker-button').addEventListener('click',()=>{
+ if(!voiceReady)return;
  speaker=!speaker;diag('local-speaker',{enabled:speaker});updateRemoteMute();
  updateControls();if(speaker)resumeAudio();sync().catch(report);
 });
 async function resumeAudio(){
+ if(!voiceReady)return;
  try{
   await unlockAudio();
   const results=await Promise.allSettled([...$('audio-container').children].map(audio=>audio.play()));
@@ -344,7 +388,7 @@ $('message-form').addEventListener('submit',async event=>{
  catch(e){report(e);}finally{$('send-button').disabled=false;}
 });
 async function leave(notify=true){
- clearInterval(turnTimer);turnTimer=null;turnKey='';turnResumeMic=null;const old=state;responses.reset();state=null;generation++;clearInterval(timer);timer=null;stopSending();
+ clearInterval(turnTimer);turnTimer=null;turnKey='';turnResumeMic=null;const old=state;responses.reset();state=null;voiceReady=false;generation++;clearInterval(timer);timer=null;stopSending();
  for(const map of [incoming,outgoing])for(const [id,entry] of map)closeEntry(map,id,entry);
  stream?.getTracks().forEach(t=>t.stop());stream=null;peer?.destroy();peer=null;
  for(const id of meters.keys())removeMeter(id);
@@ -354,10 +398,10 @@ async function leave(notify=true){
  if(notify)$('login-status').textContent='已退出，可選擇其他房間。';
  if(old)try{await rpc('leave',{},old.session_id);}catch(e){if(notify)$('login-status').textContent='已退出；伺服器會在一分鐘內更新離線狀態。';}
  if(notify&&!$('login-status').textContent)$('login-status').textContent='已退出，可選擇其他房間。';
- refreshCatalog();
+ updateRuntimeUi();refreshCatalog();
 }
 $('leave-button').addEventListener('click',()=>leave());
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&state){resumeAudio();requestWakeLock();sync().catch(report);}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(state){if(voiceReady){resumeAudio();requestWakeLock();}sync().catch(report);}else refreshCatalog();}});
 window.addEventListener('online',()=>{if(state)sync().catch(report);});
 window.addEventListener('offline',()=>{if(state){stopSending();status('網路已離線，等待恢復…');}});
 window.addEventListener('pagehide',()=>{if(state)leave(false);});
@@ -378,6 +422,7 @@ async function candidateMedia(){
  return navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
 }
 setInterval(async()=>{
+ if(!voiceReady)return;
  const rows=[];for(const entry of [...allCalls]){const pc=entry.call.peerConnection,now=performance.now();
  if(pc?.iceConnectionState==='disconnected')entry.disconnectedAt??=now;else entry.disconnectedAt=null;
  const reason=staleCallReason(pc,entry.acceptedAt,entry.disconnectedAt,now);
@@ -401,11 +446,11 @@ $('user-list').addEventListener('click',async event=>{
  try{await interaction('beep',id);$('attention-status').textContent='已送出提醒';}
  catch(e){report(e);}finally{beepBusy=false;}
 });
-async function pollAttention(){
+async function showAttention(data){
  if(!state||attentionBusy)return;attentionBusy=true;const session=state;
- try{const data=await interaction('poll');if(state!==session||!data.senders?.length)return;
+ try{if(state!==session||!data?.senders?.length)return;
  $('attention-status').textContent=data.senders.join('、')+' 提醒你';
- await unlockAudio();
+ if(!voiceReady)return;await unlockAudio();
  if(audioContext.state!=='running'){$('resume-audio').hidden=false;return;}
  const o=audioContext.createOscillator(),g=audioContext.createGain(),t=audioContext.currentTime;
  o.frequency.value=880;o.connect(g);g.connect(audioContext.destination);g.gain.setValueAtTime(.08,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);o.start(t);o.stop(t+.22);o.onended=()=>{o.disconnect();g.disconnect();};
@@ -413,18 +458,19 @@ async function pollAttention(){
 }
 
 async function fetchTurn(){
+ if(!voiceReady)throw new Error("語音已停用");
  const {data,error}=await client.functions.invoke('turn-pool',{body:{session_id:state?.session_id}});
  if(error||data?.error||!Array.isArray(data?.iceServers))throw Error(data?.error||'TURN 設定取得失敗，請稍後再試');
  return data;
 }
 async function checkTurn(){
- if(!state||turnBusy)return;turnBusy=true;const session=state;
- try{const next=await fetchTurn();if(state!==session||next.slot+':'+next.revision===turnKey)return;
+ if(!voiceReady||!state||turnBusy)return;turnBusy=true;const session=state;
+ try{const next=await fetchTurn();if(!voiceReady||state!==session||next.slot+':'+next.revision===turnKey)return;
  turnResumeMic??=mic;generation++;stopSending();peer?.destroy();peer=null;
- status('正在切換至 TURN '+next.slot+'…');await new Promise(r=>setTimeout(r,500));if(state!==session)return;
+ status('正在切換至 TURN '+next.slot+'…');await new Promise(r=>setTimeout(r,500));if(!voiceReady||state!==session)return;
  const nextPeer='talkroom-'+crypto.randomUUID();
  const {error}=await client.rpc('talkroom_turn_rebind',{p_session:session.session_id,p_peer:nextPeer});if(error)throw error;
- session.peer_id=nextPeer;await createPeer(nextPeer,next.iceServers);if(state!==session)return;
+ session.peer_id=nextPeer;await createPeer(nextPeer,next.iceServers);if(!voiceReady||state!==session)return;
  turnKey=next.slot+':'+next.revision;mic=turnResumeMic??mic;turnResumeMic=null;stream?.getAudioTracks().forEach(t=>t.enabled=mic);updateControls();
  diag('turn-switched',{slot:next.slot,revision:next.revision});await sync();
  }catch(e){if(state===session)report(e);}finally{turnBusy=false;}
