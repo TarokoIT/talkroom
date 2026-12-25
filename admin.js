@@ -33,6 +33,7 @@ async function load(){
  const runtime=(await api('list')).runtime;
  const editable=canAccess(grants,'rooms.edit');
  $('runtime-voice').checked=runtime.voice_enabled;$('runtime-seconds').value=runtime.sync_seconds;
+ if($('runtime-hours')){$('runtime-hours').value=runtime.session_hours??24;$('runtime-permanent').checked=runtime.session_permanent===true;$('runtime-permanent').disabled=!editable;$('runtime-hours').disabled=!editable||$('runtime-permanent').checked;}
  $('runtime-voice').disabled=!editable;$('runtime-seconds').disabled=!editable;$('runtime-save').hidden=!editable;
  $('pool-refresh').disabled=!runtime.voice_enabled;
  if(canAccess(grants,'servers.view')&&runtime.voice_enabled)serverSettings.refresh();
@@ -70,10 +71,11 @@ async function load(){
   $('admin-rooms').append(form);
  }
 }
+$('runtime-permanent')?.addEventListener('change',()=>{$('runtime-hours').disabled=$('runtime-permanent').checked||!canAccess(grants,'rooms.edit');});
 $('runtime-form').addEventListener('submit',async e=>{
  e.preventDefault();if(busy||!canAccess(grants,'rooms.edit'))return;
  busy=true;$('runtime-save').disabled=true;
- try{await api('runtime_update',{voice_enabled:$('runtime-voice').checked,sync_seconds:Number($('runtime-seconds').value)});await load();$('runtime-status').textContent='設定已儲存。';}
+ try{const payload={voice_enabled:$('runtime-voice').checked,sync_seconds:Number($('runtime-seconds').value)};if($('runtime-hours')){payload.session_hours=Number($('runtime-hours').value);payload.session_permanent=$('runtime-permanent').checked;}await api('runtime_update',payload);await load();$('runtime-status').textContent='設定已儲存。';}
  catch(e){$('runtime-status').textContent=e.message;}finally{busy=false;$('runtime-save').disabled=false;}
 });
 $('admin-login-form').addEventListener('submit',async e=>{
