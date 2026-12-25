@@ -7,12 +7,12 @@
  <title>TalkRoom｜部門對講與廣播</title>
  <link rel="stylesheet" href="styles.css?v=2.4.0">
  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.116.0/dist/umd/supabase.js"></script>
- <script defer src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
- <script type="module" src="candidate-app.js?v=2.4.0"></script>
-<script type="module" src="diagnostic-entry.js?v=2.4.0"></script></head>
-<body>
+ 
+ <script type="module" src="candidate-app.js?v=2.5.1"></script>
+<style>.voice-off #mic-button,.voice-off #speaker-button,.voice-off #resume-audio,.voice-off .voice-diagnostics,.voice-off .diagnostic-trigger{display:none!important}.runtime-notice{background:#fff2d3;color:#684811;padding:8px 12px;border-radius:6px;font-size:.9rem}</style></head>
+<body class="voice-off">
  <main id="login-screen" class="lobby">
-  <header class="brand"><span class="brand-icon" aria-hidden="true">◉</span><span>TalkRoom<small>內部通訊系統</small></span><span class="version">測試房 v2.4.0 · TURN</span></header>
+  <header class="brand"><span class="brand-icon" aria-hidden="true">◉</span><span>TalkRoom<small>內部通訊系統</small></span><span class="version">測試房 v2.5.1 · TURN</span></header>
   <div class="intro"><span class="eyebrow">TEAM COMMUNICATION</span><h1>第七房 · 語音測試</h1><p>強制 TURN 中繼測試。登入後自動取得指定伺服器設定；測試資料與其他六房分開。</p></div>
   <form id="login-form" class="login-layout">
    <fieldset class="room-section"><legend>01　選擇房間</legend><div id="rooms" class="room-grid"></div><p id="catalog-status" class="catalog-note" role="status"></p></fieldset>
@@ -21,22 +21,22 @@
     <div id="broadcast-role" hidden><label for="role">使用方式</label><select id="role"><option value="listener">收聽工作站</option><option value="controller">廣播控制台</option></select><p id="role-description" class="hint">只接收廣播，不需要麥克風。</p></div>
     <label for="candidate-source">音源</label><select id="candidate-source"><option value="mic">實際麥克風</option><option value="tone">循環音階（助理測試用）</option></select><label for="nickname">顯示名稱</label><input id="nickname" autocomplete="nickname" maxlength="32" placeholder="例如：MIS、房務 01" required>
     <label for="password" id="password-label">房間密碼</label><input id="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="輸入此房間的密碼" required>
-    <button id="join-button" class="primary" type="submit">進入房務部 <span aria-hidden="true">→</span></button>
+    <p id="voice-notice-lobby" class="runtime-notice">語音功能已停用，僅提供文字通訊；廣播及語音測試暫停。</p><button disabled id="join-button" class="primary" type="submit">進入房務部 <span aria-hidden="true">→</span></button>
     <p id="login-status" role="status" aria-live="polite" class="status-text"></p>
     <p class="privacy-note">登入會記錄 IP 請求資訊、瀏覽器與裝置資料，供管理員維運查詢；不錄音。</p>
    </section>
   </form>
-  <footer class="lobby-footer"><a href="admin.html">管理後台</a><span>網頁版 測試房 v2.4.0 · TURN · 2026.09.13</span></footer>
+  <footer class="lobby-footer"><a href="admin.html">管理後台</a><span>網頁版 測試房 v2.5.1 · TURN · 2026.09.13</span></footer>
  </main>
  <main id="room-screen" class="room-screen" hidden>
-  <header class="room-header"><div><span id="room-code" class="eyebrow"></span><h1 id="room-title"></h1></div><div class="header-actions"><span class="version">測試房 v2.4.0 · TURN</span><button id="leave-button" class="secondary">退出房間</button></div></header>
+  <header class="room-header"><div><span id="room-code" class="eyebrow"></span><h1 id="room-title"></h1></div><div class="header-actions"><span class="version">測試房 v2.5.1 · TURN</span><button id="leave-button" class="secondary">退出房間</button></div></header>
   <div class="connection-bar"><span id="connection-status" role="status" aria-live="polite">正在連線…</span><button id="resume-audio" class="secondary" hidden>點此啟用收聽</button></div>
   <section id="broadcast-banner" class="broadcast-banner" hidden><span class="broadcast-icon" aria-hidden="true">◉</span><div><strong id="broadcast-state">等待控制台</strong><p id="broadcast-detail">此工作站只接收廣播頻道音訊。</p></div></section>
   <section class="presence"><div class="section-label"><span>房間成員</span><span id="member-count"></span></div><div id="user-list" class="user-list"></div></section>
   <section id="chat-win" class="chat-win" aria-label="房間訊息" aria-live="polite"></section>
   <footer class="controls">
    <div class="control-toolbar"><button id="mic-button" class="mic-button" aria-pressed="false">🎤 開啟麥克風</button><button id="speaker-button" class="secondary" aria-pressed="true">🔊 收聽開啟</button><button id="ack-button" class="ack-button" type="button" disabled>收到</button><button id="complete-button" class="complete-button" type="button" disabled>完成</button><div id="text-tools" class="text-tools"><label>名字 <input type="color" id="name-color" value="#1e90ff"></label><label>文字 <input type="color" id="text-color" value="#2f3542"></label><label>尺寸 <select id="font-size"><option value="14px">小</option><option value="17px" selected>中</option><option value="22px">大</option></select></label></div></div>
-   <p id="voice-status" class="hint">麥克風預設關閉</p>
+   <p id="voice-notice-room" class="runtime-notice">語音功能已停用，目前僅提供文字訊息。</p><p id="voice-status" class="hint">麥克風預設關閉</p>
    <form id="message-form" class="message-form"><textarea id="message-input" rows="3" maxlength="2000" placeholder="輸入工作事項… Enter 換行，Ctrl＋Enter 傳送" aria-label="多行訊息" required></textarea><button id="send-button" class="primary">傳送</button></form>
    <p id="room-error" role="alert" class="error"></p>
   </footer>
