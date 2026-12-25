@@ -184,7 +184,7 @@ $('login-form').addEventListener('submit',async event=>{
    turnTimer=setInterval(checkTurn,60000);diag('turn-mode',{policy:'relay',slot:turn.slot,serverCount:turn.iceServers.length});
   }
   updateRuntimeUi();
-  const auditSession=state.session_id;deviceInfo('2.5.1').then(info=>client.rpc('talkroom_device_context',{p_session:auditSession,p_client:info})).catch(()=>{});
+  const auditSession=state.session_id;deviceInfo('2.5.2').then(info=>client.rpc('talkroom_device_context',{p_session:auditSession,p_client:info})).catch(()=>{});
 
   $('password').value='';$('login-status').textContent='';$('login-screen').hidden=true;$('room-screen').hidden=false;
   if(stream)watchAudio(state.session_id,stream);
