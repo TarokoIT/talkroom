@@ -30,7 +30,13 @@ async function load(){
  if(!first)status('請選擇記錄搜尋或管理員權限頁面。');
  const devices=$('device-room');devices.replaceChildren(new Option('全部房間',''));for(const room of data.rooms)devices.add(new Option(room.title,room.code));
  $('device-export').hidden=!canAccess(grants,'devices.export');
- if(canAccess(grants,'servers.view'))serverSettings.refresh();
+ const runtime=(await api('list')).runtime;
+ const editable=canAccess(grants,'rooms.edit');
+ $('runtime-voice').checked=runtime.voice_enabled;$('runtime-seconds').value=runtime.sync_seconds;
+ $('runtime-voice').disabled=!editable;$('runtime-seconds').disabled=!editable;$('runtime-save').hidden=!editable;
+ $('pool-refresh').disabled=!runtime.voice_enabled;
+ if(canAccess(grants,'servers.view')&&runtime.voice_enabled)serverSettings.refresh();
+ else if(!runtime.voice_enabled){$('pool-status').textContent='語音已停用，暫停 TURN 用量查詢。';$('server-lamps').replaceChildren();$('server-list').replaceChildren();$('route-list').replaceChildren();}
  const order=['BROADCAST','HK','FD','SEC','FB','LOBBY','VOICE_TEST'];data.rooms.sort((a,b)=>order.indexOf(a.code)-order.indexOf(b.code));
  for(const room of (canAccess(grants,'rooms.view')?data.rooms:[])){
   const form=document.createElement('form');form.className='entry-panel';
@@ -64,6 +70,12 @@ async function load(){
   $('admin-rooms').append(form);
  }
 }
+$('runtime-form').addEventListener('submit',async e=>{
+ e.preventDefault();if(busy||!canAccess(grants,'rooms.edit'))return;
+ busy=true;$('runtime-save').disabled=true;
+ try{await api('runtime_update',{voice_enabled:$('runtime-voice').checked,sync_seconds:Number($('runtime-seconds').value)});await load();$('runtime-status').textContent='設定已儲存。';}
+ catch(e){$('runtime-status').textContent=e.message;}finally{busy=false;$('runtime-save').disabled=false;}
+});
 $('admin-login-form').addEventListener('submit',async e=>{
  e.preventDefault();$('admin-signin').disabled=true;status('正在登入…');
  try{
